@@ -19,6 +19,11 @@ package com.android.server.telecom;
 import android.Manifest;
 import android.app.AppOpsManager;
 import android.content.Context;
+import android.content.pm.GosPackageState;
+import android.content.pm.GosPackageStateFlag;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
@@ -320,7 +325,8 @@ public class VideoProviderProxy extends Connection.VideoProvider {
                     "; callingUid=" + callingUid);
 
             if (!TextUtils.isEmpty(cameraId)) {
-                if (!canUseCamera(mCall.getContext(), callingPackage, callingUid, callingPid)) {
+                if (!canUseCamera(mCall.getContext(), callingPackage, callingUid, callingPid,
+                        cameraId)) {
                     // Calling app is not permitted to use the camera.  Ignore the request and send
                     // back a call session event indicating the error.
                     Log.i(this, "onSetCamera: camera permission denied; package=%s, uid=%d, "
@@ -562,11 +568,12 @@ public class VideoProviderProxy extends Connection.VideoProvider {
      * @param callingPackage The package name of the caller (i.e. Dialer).
      * @param callingUid The UID of the caller.
      * @param callingPid The PID of the caller.
+     * @param cameraId The id of the camera.
      * @return {@code true} if the calling uid and package can use the camera, {@code false}
      *      otherwise.
      */
     private boolean canUseCamera(Context context, String callingPackage, int callingUid,
-            int callingPid) {
+            int callingPid, String cameraId) {
 
         UserHandle callingUser = UserHandle.getUserHandleForUid(callingUid);
         UserHandle currentUserHandle = mCurrentUserProxy.getCurrentUserHandle();
@@ -582,6 +589,14 @@ public class VideoProviderProxy extends Connection.VideoProvider {
             return false;
         }
 
+        // The ConnectionService opens the camera, cameraserver doesn't know about the caller.
+        if (GosPackageState.get(callingPackage, callingUser)
+                .hasFlag(GosPackageStateFlag.BLOCK_FRONT_CAMERA)
+                && isFrontCamera(context, cameraId)) {
+            Log.i(this, "canUseCamera: front camera is blocked for %s", callingPackage);
+            return false;
+        }
+
         AppOpsManager appOpsManager = (AppOpsManager) context.getSystemService(
                 Context.APP_OPS_SERVICE);
 
@@ -592,6 +607,17 @@ public class VideoProviderProxy extends Connection.VideoProvider {
         } catch (SecurityException se) {
             Log.w(this, "canUseCamera got appOpps Exception " + se.toString());
             return false;
+        }
+    }
+
+    private boolean isFrontCamera(Context context, String cameraId) {
+        try {
+            Integer facing = context.getSystemService(CameraManager.class)
+                    .getCameraCharacteristics(cameraId).get(CameraCharacteristics.LENS_FACING);
+            return facing == null || facing == CameraCharacteristics.LENS_FACING_FRONT;
+        } catch (CameraAccessException | IllegalArgumentException e) {
+            Log.w(this, "isFrontCamera: unable to get lens facing: " + e);
+            return true;
         }
     }
 
